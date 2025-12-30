@@ -1,3 +1,4 @@
+// attendanceBot.js
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
 const moment = require('moment');
@@ -11,13 +12,11 @@ class WhatsAppAttendanceBot {
       authStrategy: new LocalAuth({ clientId: 'attendance-bot' }),
       puppeteer: {
         headless: false,
-        args: [
-          '--no-sandbox',
-          '--disable-setuid-sandbox',
-          // ... your other args
-        ],
+        args: ['--no-sandbox', '--disable-setuid-sandbox'],
       },
     });
+
+    this.sendDelayMs = Number(config?.whatsapp?.sendDelayMs) || 5000;
   }
 
   async initialize() {
@@ -48,42 +47,93 @@ class WhatsAppAttendanceBot {
     }
   }
 
-  /**
-   * Build the personalized message.
-   * If student.absentCount is defined, use monthlyTemplate,
-   * otherwise use daily messageTemplate.
-   */
-  generatePersonalizedMessage(student) {
-    // Pick template
-    const tpl =
-      student.absentCount != null
-        ? config.whatsapp.monthlyTemplate
-        : config.whatsapp.messageTemplate;
+  pickTemplate(type) {
+    const w = config.whatsapp || {};
+    const maps = {
+      daily: w.dailyTemplates,
+      monthly: w.monthlyTemplates,
+      payment: w.paymentTemplates,
+      exam: w.examDegreeTemplates,
+    };
+    const fallback = {
+      daily: w.messageTemplate,
+      monthly: w.monthlyTemplate,
+      payment: w.paymentTemplate,
+      exam: w.examDegreeTemplate,
+    };
+    const arr = maps[type];
+    if (Array.isArray(arr) && arr.length) {
+      const idx = Math.floor(Math.random() * arr.length);
+      return arr[idx];
+    }
+    return fallback[type] || '';
+  }
 
-    // Always use today's date
+  baseReplacements(text) {
     const date = moment().format('YYYY-MM-DD');
+    return text
+      .replaceAll('{date}', date)
+      .replaceAll('{schoolName}', config.school.name);
+  }
 
-    // Start with a random emoji + invisible chars + random hash
-    const emojiSet = ['📢', '📌', '📝', '⚠️', '🔔'];
+  addNoisePrefixSuffix(text) {
+    const emojiSet = [
+      '📢',
+      '📌',
+      '📝',
+      '⚠️',
+      '🔔',
+      '🎓',
+      '📊',
+      '🏆',
+      '⭐',
+      '✨',
+    ];
     const emoji = emojiSet[Math.floor(Math.random() * emojiSet.length)];
     const invisible = '\u200B'.repeat(Math.floor(Math.random() * 3) + 1);
     const randomHash = Math.floor(Math.random() * 999)
       .toString()
       .padStart(3, '0');
+    return `${emoji} ${text}${invisible} #${randomHash}`;
+  }
 
-    // Replace placeholders
+  generatePersonalizedMessage(student) {
+    const isMonthly = student.absentCount != null;
+    const tpl = this.pickTemplate(isMonthly ? 'monthly' : 'daily');
+
     let msg = tpl
-      .replace('{studentName}', student.studentName)
-      .replace('{className}', student.className)
-      .replace('{date}', date)
-      .replace('{schoolName}', config.school.name);
+      .replaceAll('{studentName}', student.studentName)
+      .replaceAll('{className}', student.className);
 
-    // If monthly, also replace {absentCount}
-    if (student.absentCount != null) {
-      msg = msg.replace('{absentCount}', student.absentCount);
+    if (isMonthly) {
+      msg = msg.replaceAll('{absentCount}', String(student.absentCount));
     }
 
-    return `${emoji} ${msg}${invisible} #${randomHash}`;
+    msg = this.baseReplacements(msg);
+    return this.addNoisePrefixSuffix(msg);
+  }
+
+  generateExamDegreeMessage(student) {
+    const tpl = this.pickTemplate('exam');
+    let msg = tpl
+      .replaceAll('{studentName}', student.studentName)
+      .replaceAll('{obtainedScore}', String(student.obtainedScore))
+      .replaceAll('{totalScore}', String(student.totalScore))
+      .replaceAll('{subjectName}', student.subjectName);
+
+    msg = this.baseReplacements(msg);
+    return this.addNoisePrefixSuffix(msg);
+  }
+
+  generatePaymentMessage(r) {
+    const tpl = this.pickTemplate('payment');
+    let msg = tpl
+      .replaceAll('{studentName}', r.studentName)
+      .replaceAll('{month}', String(r.month))
+      .replaceAll('{year}', String(r.year));
+
+    msg = this.baseReplacements(msg);
+    return this.addNoisePrefixSuffix(msg);
   }
 
   async sendNotification(number, message) {
@@ -91,7 +141,7 @@ class WhatsAppAttendanceBot {
       const chatId = number.includes('@c.us') ? number : `${number}@c.us`;
       await this.client.sendMessage(chatId, message);
       log(`✅ Sent to ${number}: ${message}`);
-      await delay();
+      await delay(this.sendDelayMs); // 5 ثواني (من config)
     } catch (err) {
       log(`❌ Error sending to ${number}: ${err.message}`, true);
     }
@@ -106,38 +156,20 @@ class WhatsAppAttendanceBot {
 
   async sendPaymentReminders(reminders) {
     for (const r of reminders) {
-      const tpl = config.whatsapp.paymentTemplate;
-      const msg = tpl
-        .replace('{studentName}', r.studentName)
-        .replace('{month}', r.month)
-        .replace('{year}', r.year)
-        .replace('{schoolName}', config.school.name);
+      const msg = this.generatePaymentMessage(r);
       await this.sendNotification(r.parentNumber, msg);
     }
   }
 
-  // Example: loads dummy data; replace with your real DB/API calls.
+  async sendExamDegrees(examResults) {
+    for (const result of examResults) {
+      const msg = this.generateExamDegreeMessage(result);
+      await this.sendNotification(result.parentNumber, msg);
+    }
+  }
+
   async loadDummyAttendanceData() {
-    // For daily: studentName, className, parentWhatsAppNumber, date
-    // For monthly: add absentCount
-    return [
-      // Daily example
-      {
-        studentName: 'Mohamed Khaled',
-        className: 'A-1',
-        parentName: 'Mrs. Khaled',
-        parentNumber: '201019648129',
-        // date is ignored, we'll inject today automatically
-      },
-      // Monthly example
-      {
-        studentName: 'Sarah Johnson',
-        className: 'A-1',
-        parentName: 'Mr. Johnson',
-        parentNumber: '201009530093',
-        absentCount: 5, // ← monthly stat
-      },
-    ];
+    return [];
   }
 
   async processAttendance() {

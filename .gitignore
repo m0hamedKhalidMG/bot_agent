@@ -1,7 +1,6 @@
-node_modules/
-*.zip
-.DS_Store
-.idea
-notes.md
+.wwebjs_auth/
+.wwebjs_cache/
 .env
-.wwwebjs_auth
+node_modules/
+logs/
+
